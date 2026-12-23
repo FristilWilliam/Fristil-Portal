@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import { supabase } from './supabase.js'
+import { pushSupported, isStandalone, isIOS, pushState, enablePush, disablePush, registerSW } from './push.js'
 
 /* ---------- hjelpere ---------- */
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'mai', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'des']
@@ -28,6 +29,23 @@ const AnsChip = ({ r }) => {
   return <span className={'chip ' + c}>{a === 'ja' ? 'Ja' : a === 'nei' ? 'Nei' : a === 'utløpt' ? 'Utløpt' : 'Venter'}</span>
 }
 const chatOpen = (st) => ['Godkjent', 'Pågår', 'Levert'].includes(st)
+
+function useAutoRefresh(load) {
+  useEffect(() => {
+    const go = () => { if (document.visibilityState === 'visible') load() }
+    document.addEventListener('visibilitychange', go); window.addEventListener('focus', go)
+    const t = setInterval(go, 60000)
+    return () => { document.removeEventListener('visibilitychange', go); window.removeEventListener('focus', go); clearInterval(t) }
+  }, [load])
+}
+const iso = (d) => d.toISOString().slice(0, 10)
+function dueDates(levering) {
+  const s = toD(levering), a = new Date(s), b = new Date(s)
+  const under = levering < iso(new Date(Date.now() + 30 * 864e5))
+  if (under) { a.setUTCDate(a.getUTCDate() - 14); b.setUTCDate(b.getUTCDate() - 21) } else { a.setUTCMonth(a.getUTCMonth() - 1); b.setUTCMonth(b.getUTCMonth() - 2) }
+  return { song: iso(a), prod: iso(b) }
+}
+const short = (s) => { if (!s) return ''; const d = toD(s); return d.getUTCDate() + '. ' + MONTHS[d.getUTCMonth()] }
 
 /* ---------- toast ---------- */
 let toastTimer
@@ -64,8 +82,9 @@ function Login() {
   }
   return (
     <div className="login">
-      <h1>Fristil artistportal</h1>
-      <p className="sub">Logg inn for å se forespørsler og frister.</p>
+      <div style={{ fontWeight: 900, letterSpacing: '.04em', fontSize: 34, color: '#fff', marginBottom: 18 }}>FRISTIL®</div>
+      <h1>Logg inn</h1>
+      <p className="sub">Se forespørsler, frister og utbetalinger for låtene dine.</p>
       <form className="card" onSubmit={submit}>
         <div className="f"><label htmlFor="em">E-post</label><input id="em" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required /></div>
         {mode === 'login' && <div className="f"><label htmlFor="pw">Passord</label><input id="pw" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} required /></div>}
@@ -73,6 +92,31 @@ function Login() {
         <button className="btn pri" disabled={busy}>{mode === 'login' ? 'Logg inn' : 'Send lenke'}</button>
         <p className="muted"><button type="button" className="btn link" onClick={() => setMode(mode === 'login' ? 'reset' : 'login')}>{mode === 'login' ? 'Glemt passord?' : 'Tilbake til innlogging'}</button></p>
       </form>
+    </div>
+  )
+}
+
+
+/* ---------- push-varsler ---------- */
+function PushBox({ me }) {
+  const [st, setSt] = useState(null)
+  useEffect(() => { registerSW().then(() => pushState()).then(setSt) }, [])
+  if (st === null) return null
+  if (isIOS() && !isStandalone()) return (
+    <div className="note">Vil du ha varsler på iPhone? Trykk Del-knappen i Safari, velg «Legg til på Hjem-skjerm», og åpne portalen derfra. Da kan du slå på varsler.</div>
+  )
+  if (st === 'unsupported') return null
+  if (st === 'denied') return <div className="note">Varsler er blokkert i nettleseren. Slå dem på i innstillingene for dette nettstedet for å få beskjed om nye forespørsler.</div>
+  if (st === 'on') return (
+    <div className="note" style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+      <span>Varsler er på på denne enheten.</span>
+      <button className="btn" onClick={async () => { await disablePush(); setSt('off') }}>Slå av</button>
+    </div>
+  )
+  return (
+    <div className="note" style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
+      <span>Få beskjed når du får en ny forespørsel.</span>
+      <button className="btn pri" onClick={async () => { const r = await enablePush(me); if (r === 'on') { setSt('on'); toast('Varsler er på') } else toast(r.startsWith('error') ? 'Feil: ' + r.slice(6) : 'Varsler ble ikke tillatt') }}>Slå på varsler</button>
     </div>
   )
 }
@@ -121,24 +165,33 @@ function Chat({ songId, me, myName, canWrite = true, note }) {
 function useAdminData() {
   const [d, setD] = useState(null)
   const load = useCallback(async () => {
-    const [s, r, t, p] = await Promise.all([
+    const [s, r, t, p, sa] = await Promise.all([
       supabase.from('songs').select('*').order('id', { ascending: false }),
-      supabase.from('requests').select('*'),
-      supabase.from('tasks').select('*'),
+      supabase.from('requests').select('*').order('id'),
+      supabase.from('tasks').select('*').order('due').order('id'),
       supabase.from('profiles').select('id,name,role'),
+      supabase.from('song_admin').select('*'),
     ])
-    const err = s.error || r.error || t.error || p.error
+    const err = s.error || r.error || t.error || p.error || sa.error
     if (err) { toast('Feil: ' + err.message); return }
-    setD({ songs: s.data, reqs: r.data, tasks: t.data, profiles: p.data })
+    const ekstra = {}; sa.data.forEach((x) => (ekstra[x.song_id] = x.ekstra_tjeneste || ''))
+    setD({ songs: s.data, reqs: r.data, tasks: t.data, profiles: p.data, ekstra })
   }, [])
   useEffect(() => { load() }, [load])
+  useAutoRefresh(load)
   return [d, load]
 }
 
+const DEAL = ['Godkjent', 'Pågår', 'Levert']
+
 function Admin({ me, myName }) {
   const [d, load] = useAdminData()
+  const [tab, setTab] = useState('pipeline')
+  const [view, setView] = useState('aktive')
+  const [q, setQ] = useState('')
   const [openId, setOpenId] = useState(null)
   const [modal, setModal] = useState(false)
+  const [sel, setSel] = useState({})
   if (!d) return <main><p className="muted">Laster …</p></main>
   const name = (id) => d.profiles.find((p) => p.id === id)?.name || 'Ukjent'
   const rq = (id) => d.reqs.filter((r) => r.song_id === id)
@@ -147,63 +200,152 @@ function Admin({ me, myName }) {
   const song = d.songs.find((s) => s.id === openId)
   if (song) return <AdminSong {...{ song, d, name, rq, tk, st, me, myName, load, back: () => setOpenId(null) }} />
 
-  const group = (s) => { const x = st(s); return x === 'Pågår' ? 'Godkjent' : x }
-  const cols = ['Ny', 'Forespurt', 'Godkjent', 'Levert', 'Avslått']
-  const att = []
-  d.songs.forEach((s) => {
-    const x = st(s)
-    if (x === 'Ny') att.push({ s, t: 'Ikke sendt til artistene ennå' })
-    if (x === 'Avslått') att.push({ s, t: 'Minst én artist har sagt nei. Finn en erstatter eller juster honoraret.' })
-    if (x === 'Forespurt') rq(s.id).filter((r) => r.answer === 'venter').forEach((r) =>
-      att.push({ s, t: name(r.artist_id) + (expired(r) ? ': forespørselen er utløpt' : ' har ikke svart på ' + daysSince(r.sent_at) + ' dager') }))
-    tk(s.id).filter((t) => !t.done_at && diff(t.due, todayISO()) < 0).forEach((t) =>
-      att.push({ s, t: name(t.artist_id) + ': ' + t.type.toLowerCase() + ' er ' + rel(t.due) }))
-  })
-  const count = (c) => d.songs.filter((s) => group(s) === c).length
+  const info = (s) => {
+    const reqs = rq(s.id), tasks = tk(s.id), x = st(s)
+    const open = tasks.filter((t) => !t.done_at).sort((a, b) => a.due.localeCompare(b.due))
+    const over = open.filter((t) => diff(t.due, todayISO()) < 0)
+    const hot = DEAL.includes(x) && x !== 'Levert' && open.length > 0 && diff(open[0].due, todayISO()) <= 14
+    let next = 'Venter', warn = false
+    if (over.length) { next = name(over[0].artist_id) + ': ' + over[0].type.toLowerCase() + ' er ' + rel(over[0].due); warn = true }
+    else if (x === 'Levert') next = reqs.length && reqs.every((r) => r.fakturert_belop) ? 'Fakturert' : reqs.some((r) => r.klar_for_faktura_at) ? 'Klar for faktura' : 'Sett klar for faktura'
+    else if (!s.messenger_url) { next = 'Mangler chat'; warn = true }
+    else if (s.type === 'Låt' && !s.onskeskjema_url) { next = 'Mangler ønskeskjema'; warn = true }
+    else if (open[0]) next = open[0].type + ' · ' + name(open[0].artist_id)
+    const steps = [true, !!s.onskeskjema_url, !!s.messenger_url, tasks.some((t) => t.done_at), tasks.length > 0 && tasks.every((t) => t.done_at), reqs.length > 0 && reqs.every((r) => r.fakturert_belop)]
+    return { s, x, reqs, tasks, open, hot: hot || over.length > 0, warn, next, steps, due: open[0]?.due || null, names: reqs.map((r) => name(r.artist_id)).join(', ') }
+  }
+  const all = d.songs.map(info)
+  const match = (i) => { const t = q.trim().toLowerCase(); return !t || (i.s.kunde_navn + ' ' + i.s.id + ' k' + i.s.kunde_id + ' ' + i.names).toLowerCase().includes(t) }
+  const deals = all.filter((i) => DEAL.includes(i.x))
+  const pipe = all.filter((i) => !DEAL.includes(i.x))
+  const isOver = (i) => i.x === 'Forespurt' && i.reqs.some(expired)
+  const klare = pipe.filter((i) => i.x === 'Ny')
+  const venter = pipe.filter((i) => i.x === 'Forespurt' && !isOver(i))
+  const trenger = pipe.filter((i) => i.x === 'Avslått' || isOver(i))
+  const recent = deals.filter((i) => { const t = Math.max(0, ...i.reqs.map((r) => (r.answered_at ? new Date(r.answered_at).getTime() : 0))); return t && Date.now() - t < 7 * 864e5 })
+  const nSel = klare.filter((i) => sel[i.s.id]).length
+
+  async function sendSel() {
+    const ids = klare.filter((i) => sel[i.s.id]).map((i) => i.s.id)
+    if (!ids.length) return
+    const t = new Date().toISOString()
+    for (const id of ids) {
+      if (!(await run(supabase.from('songs').update({ sent_at: t }).eq('id', id)))) return
+      if (!(await run(supabase.from('requests').update({ sent_at: t }).eq('song_id', id).eq('answer', 'venter')))) return
+    }
+    toast('Forespørsler sendt'); setSel({}); load()
+  }
+
+  const Prog = ({ steps }) => <span className="prog" aria-label="Fremdrift">{steps.map((on, i) => <i key={i} className={on ? 'on' : ''} />)}</span>
+  const AnsPills = ({ i }) => <span className="pills">{i.reqs.map((r) => <span key={r.id} className={'chip ' + (r.answer === 'ja' ? 'c-g' : r.answer === 'nei' ? 'c-c' : 'c-w')}>{name(r.artist_id)} · {r.answer === 'ja' ? 'ja' : r.answer === 'nei' ? 'nei' : expired(r) ? 'utløpt' : 'venter ' + daysSince(r.sent_at) + ' d'}</span>)}</span>
+
+  const views = [
+    { k: 'aktive', n: 'Alle aktive', f: (i) => i.x !== 'Levert' },
+    { k: 'handling', n: 'Krever handling', f: (i) => i.x !== 'Levert' && (i.hot || i.warn) },
+    { k: 'snart', n: 'Leveres snart', f: (i) => i.x !== 'Levert' && diff(i.s.levering, todayISO()) <= 45 },
+    { k: 'ferdige', n: 'Ferdige', f: (i) => i.x === 'Levert' },
+  ]
+  const cur = views.find((v) => v.k === view)
+  const rows = deals.filter(cur.f).filter(match)
+  const byDue = (a, b) => (a.due || a.s.levering).localeCompare(b.due || b.s.levering)
+  const groups = []
+  if (view === 'ferdige') groups.push({ n: 'Ferdig', dot: 'grey', rows: rows.slice().sort(byDue) })
+  else {
+    const hot = rows.filter((i) => i.hot).sort(byDue)
+    if (hot.length) groups.push({ n: 'Haster, innen 14 dager', dot: 'acid', rows: hot })
+    const rest = rows.filter((i) => !i.hot).sort(byDue), m = {}
+    rest.forEach((i) => { const dd = toD(i.due || i.s.levering); const k = dd.getUTCFullYear() * 100 + dd.getUTCMonth(); (m[k] = m[k] || { n: 'Frist ' + MONTHS[dd.getUTCMonth()] + ' ' + dd.getUTCFullYear(), dot: 'blue', rows: [] }).rows.push(i) })
+    Object.keys(m).sort().forEach((k) => groups.push(m[k]))
+  }
+
   return (
-    <main>
-      <h1>Oversikt</h1>
-      <p className="sub">Alle låter og hva som krever handling i dag, {fmt(todayISO())}.</p>
-      <div className="tiles">
-        <div className="tile"><b>{att.length}</b><span>krever handling</span></div>
-        <div className="tile"><b>{count('Forespurt')}</b><span>venter på svar</span></div>
-        <div className="tile"><b>{count('Godkjent')}</b><span>godkjent / pågår</span></div>
-        <div className="tile"><b>{count('Levert')}</b><span>levert</span></div>
-      </div>
-      <div className="card"><h2>Krever handling</h2>
-        {att.length === 0 && <p className="empty">Ingenting venter i dag.</p>}
-        {att.map((a, i) => (
-          <div className="row" key={i}><div>
-            <button className="btn link" onClick={() => setOpenId(a.s.id)}><span className="mono">Track {a.s.id}</span> · {a.s.kunde_navn}</button>
-            <div className="muted">{a.t}</div></div></div>
-        ))}
-      </div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-        <h2 style={{ margin: 0 }}>Pipeline</h2><button className="btn pri" onClick={() => setModal(true)}>Ny deal</button>
-      </div>
-      <div className="board">
-        {cols.map((c) => (
-          <div className="col" key={c}><h3>{c} · {count(c)}</h3>
-            {d.songs.filter((s) => group(s) === c).map((s) => {
-              const rs = rq(s.id)
-              return (
-                <button className="mini" key={s.id} onClick={() => setOpenId(s.id)}>
-                  <b>{s.kunde_navn}</b><span className="mono">Track {s.id} · k{s.kunde_id}{s.type !== 'Låt' ? ' · ' + s.type : ''}</span>
-                  <div className="muted">Levering {fmt(s.levering)}</div>
-                  {s.sent_at && <div className="muted">{rs.filter((r) => r.answer === 'ja').length} av {rs.length} har sagt ja</div>}
+    <main className="wide">
+      <nav className="tabs" aria-label="Hovedmeny">
+        <button className={'tab ' + (tab === 'pipeline' ? 'on' : '')} onClick={() => setTab('pipeline')}>Pipeline{pipe.length > 0 && <span className="cnt acid">{pipe.length}</span>}</button>
+        <button className={'tab ' + (tab === 'deals' ? 'on' : '')} onClick={() => setTab('deals')}>Deals<span className="cnt">{deals.filter((i) => i.x !== 'Levert').length}</span></button>
+      </nav>
+      <PushBox me={me} />
+
+      {tab === 'pipeline' && <>
+        <div className="head"><div><h1>Pipeline</h1><p className="sub">Legg inn nye deals, send forespørsler og følg svarene. Når alle har sagt ja, flyttes dealen til Deals.</p></div>
+          <button className="btn acid" onClick={() => setModal(true)}>+ Ny deal</button></div>
+        <div className="tiles">
+          <div className="tile"><b>{klare.length}</b><span>klare til å sendes</span></div>
+          <div className="tile"><b>{venter.length}</b><span>venter på svar</span></div>
+          <div className={'tile ' + (trenger.length ? 'hot' : '')}><b>{trenger.length}</b><span>trenger deg</span></div>
+          <div className="tile ok"><b>{recent.length}</b><span>godkjent siste 7 dager</span></div>
+        </div>
+
+        <div className="sect"><span className="dot grey" /><h2>Klare til å sendes</h2>
+          <button className="btn pri" disabled={!nSel} onClick={sendSel}>Send forespørsler til valgte ({nSel})</button></div>
+        <div className="list">
+          {klare.length === 0 && <p className="empty">Ingen deals venter på å bli sendt.</p>}
+          {klare.map((i) => (
+            <div className="li" key={i.s.id}>
+              <input type="checkbox" aria-label={'Velg ' + i.s.kunde_navn} checked={!!sel[i.s.id]} onChange={(e) => setSel({ ...sel, [i.s.id]: e.target.checked })} />
+              <button className="li-main" onClick={() => setOpenId(i.s.id)}><b>{i.s.kunde_navn}</b> <span className="mono muted">T{i.s.id} · k{i.s.kunde_id}{i.s.type !== 'Låt' ? ' · ' + i.s.type : ''}</span>
+                <div className="muted">{i.reqs.map((r) => name(r.artist_id) + ' ' + kr(r.fee)).join(' · ') || 'Ingen artister lagt til'}</div></button>
+              <span className="muted">Levering {short(i.s.levering)}</span><Chip s="Ny" />
+            </div>
+          ))}
+        </div>
+
+        <div className="sect"><span className="dot acid" /><h2>Venter på svar</h2><span className="muted">svarfrist 7 dager</span></div>
+        <div className="list">
+          {venter.length === 0 && <p className="empty">Ingen forespørsler venter på svar.</p>}
+          {venter.map((i) => (
+            <div className="li" key={i.s.id}>
+              <button className="li-main" onClick={() => setOpenId(i.s.id)}><b>{i.s.kunde_navn}</b> <span className="mono muted">T{i.s.id} · k{i.s.kunde_id}</span>
+                <div className="muted">Sendt {fmt(i.s.sent_at)}</div></button>
+              <AnsPills i={i} />
+            </div>
+          ))}
+        </div>
+
+        <div className="sect"><span className="dot red" /><h2>Trenger deg</h2></div>
+        <div className={'list ' + (trenger.length ? 'redb' : '')}>
+          {trenger.length === 0 && <p className="empty">Ingenting trenger oppfølging.</p>}
+          {trenger.map((i) => (
+            <div className="li" key={i.s.id}>
+              <button className="li-main" onClick={() => setOpenId(i.s.id)}><b>{i.s.kunde_navn}</b> <span className="mono muted">T{i.s.id} · k{i.s.kunde_id}</span>
+                <div className="muted">{i.x === 'Avslått' ? 'Noen har sagt nei. Erstatt artisten eller juster honoraret.' : 'Forespørselen er utløpt. Send på nytt eller erstatt.'}</div></button>
+              <AnsPills i={i} /><button className="btn" onClick={() => setOpenId(i.s.id)}>Åpne</button>
+            </div>
+          ))}
+        </div>
+        {recent.length > 0 && <div className="okbar">{recent.map((i) => i.s.kunde_navn).join(', ')} ble nylig godkjent og ligger nå i <button className="btn link" onClick={() => setTab('deals')}>Deals →</button></div>}
+      </>}
+
+      {tab === 'deals' && <>
+        <div className="head"><div><h1>{cur.n}</h1><p className="sub">{rows.length} deals · godkjent av alle artistene</p></div>
+          <input type="search" className="search" aria-label="Søk" placeholder="Søk kunde, artist, Track ID eller k-nummer" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+        <div className="pillrow">{views.map((v) => <button key={v.k} className={'pill ' + (v.k === view ? 'on' : '')} onClick={() => setView(v.k)}>{v.n} <span>{deals.filter(v.f).length}</span></button>)}</div>
+        {groups.length === 0 && <p className="empty">Ingen deals her.</p>}
+        {groups.map((g) => (
+          <div key={g.n}>
+            <div className="sect"><span className={'dot ' + g.dot} /><h2>{g.n}</h2><span className="muted">{g.rows.length}</span></div>
+            <div className="list">
+              {g.rows.map((i) => (
+                <button className="li dl" key={i.s.id} onClick={() => setOpenId(i.s.id)}>
+                  <span className="li-main"><b>{i.s.kunde_navn}</b> <span className="mono muted">T{i.s.id} · k{i.s.kunde_id}{i.s.type !== 'Låt' ? ' · ' + i.s.type : ''}</span>
+                    <span className="muted block">{i.names}</span></span>
+                  <Chip s={i.x} /><Prog steps={i.steps} />
+                  <span className={'next ' + (i.warn || i.hot ? 'warn' : 'muted')}>{i.next}</span>
+                  <span className="due">{i.due ? short(i.due) : ''}</span>
                 </button>
-              )
-            })}
+              ))}
+            </div>
           </div>
         ))}
-      </div>
-      {modal && <DealModal artists={d.profiles.filter((p) => p.role === 'artist')} close={() => setModal(false)} done={(id) => { setModal(false); load().then(() => setOpenId(id)) }} />}
+      </>}
+
+      {modal && <DealModal artists={d.profiles.filter((p) => p.role === 'artist')} close={() => setModal(false)} done={(id) => { setModal(false); setTab('pipeline'); load().then(() => setOpenId(id)) }} />}
     </main>
   )
 }
 
 function DealModal({ artists, close, done }) {
-  const [f, setF] = useState({ kunde_navn: '', kunde_id: '', levering: '', type: 'Låt', has_intro: false, has_outro: false, produsent_id: '', notat: '' })
+  const [f, setF] = useState({ kunde_navn: '', kunde_id: '', levering: '', type: 'Låt', has_intro: false, has_outro: false, produsent_id: '', notat: '', ekstra: '' })
   const [rows, setRows] = useState([{ artist: '', fee: '' }, { artist: '', fee: '' }, { artist: '', fee: '' }])
   const set = (k, v) => setF((x) => ({ ...x, [k]: v }))
   async function create() {
@@ -216,6 +358,7 @@ function DealModal({ artists, close, done }) {
     }).select().single()
     if (error) { toast('Feil: ' + error.message); return }
     if (!(await run(supabase.from('requests').insert(rs.map((r) => ({ song_id: data.id, artist_id: r.artist, fee: Number(r.fee) })))))) return
+    if (f.ekstra.trim()) await supabase.from('song_admin').insert({ song_id: data.id, ekstra_tjeneste: f.ekstra.trim() })
     toast('Deal opprettet. Send forespørslene når du er klar.')
     done(data.id)
   }
@@ -241,6 +384,7 @@ function DealModal({ artists, close, done }) {
           <label><input type="checkbox" checked={f.has_outro} onChange={(e) => set('has_outro', e.target.checked)} /> Outro er med i låta</label></div>}
         {f.type === 'Låt' && <div className="f"><label htmlFor="d-p">Produsent</label><select id="d-p" value={f.produsent_id} onChange={(e) => set('produsent_id', e.target.value)}>{opts}</select></div>}
         <div className="f"><label htmlFor="d-n">Notat (for eksempel felles honorar, halv vokal)</label><input id="d-n" value={f.notat} onChange={(e) => set('notat', e.target.value)} /></div>
+        <div className="f"><label htmlFor="d-e">Ekstra tjeneste (bare synlig for admin, for eksempel cover, canvas, lineup)</label><input id="d-e" value={f.ekstra} onChange={(e) => set('ekstra', e.target.value)} /></div>
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <button className="btn" onClick={close}>Avbryt</button><button className="btn pri" onClick={create}>Opprett deal</button>
         </div>
@@ -254,6 +398,7 @@ function AdminSong({ song, d, name, rq, tk, st, me, myName, load, back }) {
   const [links, setLinks] = useState({ onskeskjema_url: song.onskeskjema_url || '', messenger_url: song.messenger_url || '' })
   const free = d.profiles.filter((p) => p.role === 'artist' && !reqs.some((r) => r.artist_id === p.id))
   const [rep, setRep] = useState({})
+  const [ekstra, setEkstra] = useState(d.ekstra[song.id] || '')
   const act = async (p, msg) => { if (await run(p, msg)) load() }
   const sendAll = () => act((async () => {
     const t = new Date().toISOString()
@@ -263,7 +408,7 @@ function AdminSong({ song, d, name, rq, tk, st, me, myName, load, back }) {
   })(), 'Forespørsler sendt')
   return (
     <main>
-      <button className="btn back" onClick={back}>← Oversikt</button>
+      <button className="btn back" onClick={back}>← Tilbake</button>
       <h1>{song.kunde_navn} <span className="mono muted">Track {song.id} · k{song.kunde_id}</span></h1>
       <p className="sub"><Chip s={x} /> <span className="chip c-n">{song.type}</span> &nbsp;Levering {fmt(song.levering)}
         {song.notat ? ' · ' + song.notat : ''}{song.has_intro || song.has_outro ? ' · inkl. ' + [song.has_intro && 'intro', song.has_outro && 'outro'].filter(Boolean).join(' og ') : ''}</p>
@@ -289,6 +434,9 @@ function AdminSong({ song, d, name, rq, tk, st, me, myName, load, back }) {
           <button className="btn" onClick={() => act(supabase.from('songs').update({ onskeskjema_url: links.onskeskjema_url || null, messenger_url: links.messenger_url || null }).eq('id', song.id), 'Lagret')}>Lagre lenker</button>
         </div>
       </div>
+      <div className="card"><h2>Ekstra tjeneste <span className="muted">(bare admin ser dette)</span></h2>
+        <div className="send"><input value={ekstra} onChange={(e) => setEkstra(e.target.value)} placeholder="For eksempel cover, canvas, lineup" aria-label="Ekstra tjeneste" />
+          <button className="btn" onClick={() => act(supabase.from('song_admin').upsert({ song_id: song.id, ekstra_tjeneste: ekstra.trim() || null }), 'Lagret')}>Lagre</button></div></div>
       {tasks.length > 0 && <div className="card"><h2>Oppgaver</h2>
         {tasks.map((t) => <div className="row" key={t.id}><span>{name(t.artist_id)} · {t.type}</span><span className="muted">{fmt(t.due)} · {t.done_at ? 'levert' : rel(t.due)}</span></div>)}</div>}
       {chatOpen(x) && <div className="card"><h2>Fakturering</h2>
@@ -327,6 +475,7 @@ function Artist({ me, myName }) {
     setD({ songs: s.data, reqs: r.data, tasks: t.data, others })
   }, [me])
   useEffect(() => { load() }, [load])
+  useAutoRefresh(load)
   if (!d) return <main><p className="muted">Laster …</p></main>
   const mine = (id) => d.reqs.find((r) => r.song_id === id)
   const status = (s) => {
@@ -359,6 +508,7 @@ function Artist({ me, myName }) {
   return (
     <main>
       <h1>Hei, {myName}</h1><p className="sub">Dette skal du gjøre, sortert etter hva som haster.</p>
+      <PushBox me={me} />
       <div className="tiles">
         <div className="tile"><b>{kr(klar)}</b><span>klar for faktura</span></div>
         <div className="tile"><b>{kr(fakt)}</b><span>fakturert i år</span></div>
@@ -392,13 +542,7 @@ function Artist({ me, myName }) {
 function ArtistSong({ song, d, req, st, me, myName, load, back }) {
   const mineT = d.tasks.filter((t) => t.song_id === song.id)
   const names = (d.others[song.id] || []).map((o) => o.name).join(', ')
-  const due = (() => {
-    const s = toD(song.levering)
-    const under = song.levering < new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10)
-    const a = new Date(s), b = new Date(s)
-    if (under) { a.setUTCDate(a.getUTCDate() - 14); b.setUTCDate(b.getUTCDate() - 21) } else { a.setUTCMonth(a.getUTCMonth() - 1); b.setUTCMonth(b.getUTCMonth() - 2) }
-    return { song: a.toISOString().slice(0, 10), prod: b.toISOString().slice(0, 10) }
-  })()
+  const due = dueDates(song.levering)
   return (
     <main>
       <button className="btn back" onClick={back}>← Mine oppgaver</button>
@@ -409,7 +553,7 @@ function ArtistSong({ song, d, req, st, me, myName, load, back }) {
           <div className="row"><span>Artister</span><b>{names}</b></div>
           <div className="row"><span>Ditt honorar</span><b>{kr(req.fee)}</b></div>
           <div className="row"><span>Frist for låt</span><b>{fmt(due.song)}</b></div>
-          {song.type === 'Låt' && <div className="row"><span>Frist for produsent</span><b>{fmt(due.prod)}</b></div>}
+          {song.type === 'Låt' && song.produsent_id && <div className="row"><span>Frist for produsent</span><b>{fmt(due.prod)}</b></div>}
           {song.onskeskjema_url ? <div className="row"><span>Ønskeskjema</span><a href={song.onskeskjema_url} target="_blank" rel="noopener noreferrer">Åpne skjemaet</a></div>
             : song.type === 'Låt' && <div className="row"><span>Ønskeskjema</span><span className="muted">Kommer når gruppa har fylt det ut</span></div>}
           {song.messenger_url && <div className="row"><span>Messenger-gruppe</span><a href={song.messenger_url} target="_blank" rel="noopener noreferrer">Åpne gruppen</a></div>}
@@ -454,7 +598,7 @@ export default function App() {
   return (
     <>
       <header>
-        <div className="brand">Fristil<span>artistportal</span></div>
+        <div className="brand" style={{ fontWeight: 900, letterSpacing: '.04em', fontSize: 22, color: '#fff' }}>FRISTIL®</div>
         {session && profile && !profile.missing && <div className="who"><span className="muted">{profile.name}{profile.role === 'admin' ? ' · admin' : ''}</span><button className="btn" onClick={() => supabase.auth.signOut()}>Logg ut</button></div>}
       </header>
       {body}
