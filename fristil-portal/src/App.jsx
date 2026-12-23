@@ -39,13 +39,40 @@ function Login() {
   )
 }
 
+function SetPassword({ done }) {
+  const [pw, setPw] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function submit(e) {
+    e.preventDefault(); setErr('')
+    if (pw.length < 8) { setErr('Passordet må ha minst 8 tegn'); return }
+    setBusy(true)
+    const { error } = await supabase.auth.updateUser({ password: pw })
+    setBusy(false)
+    if (error) setErr(error.message); else { toast('Passord lagret'); done() }
+  }
+  return (
+    <div className="login">
+      <div style={{ fontWeight: 900, letterSpacing: '.04em', fontSize: 34, color: '#fff', marginBottom: 18 }}>FRISTIL®</div>
+      <h1>Velg passord</h1>
+      <p className="sub">Velkommen! Velg et passord for å logge inn senere.</p>
+      <form className="card" onSubmit={submit}>
+        <div className="f"><label htmlFor="np">Nytt passord (minst 8 tegn)</label><input id="np" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} required /></div>
+        {err && <div className="err">{err}</div>}
+        <button className="btn pri" disabled={busy}>Lagre passord</button>
+      </form>
+    </div>
+  )
+}
+
 /* ---------- skall ---------- */
 export default function App() {
   const [session, setSession] = useState(undefined)
   const [profile, setProfile] = useState(null)
+  const [needPw, setNeedPw] = useState(() => /type=(invite|recovery)/.test(window.location.hash))
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session))
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s))
+    const { data: sub } = supabase.auth.onAuthStateChange((e, s) => { if (e === 'PASSWORD_RECOVERY') setNeedPw(true); setSession(s) })
     return () => sub.subscription.unsubscribe()
   }, [])
   useEffect(() => {
@@ -55,6 +82,7 @@ export default function App() {
   let body
   if (session === undefined) body = <main><p className="muted">Laster …</p></main>
   else if (!session) body = <Login />
+  else if (needPw) body = <SetPassword done={() => { window.history.replaceState(null, '', window.location.pathname); setNeedPw(false) }} />
   else if (!profile) body = <main><p className="muted">Laster …</p></main>
   else if (profile.missing) body = <main><p>Brukeren din har ikke fått en profil ennå. Kontakt Fristil.</p></main>
   else if (profile.role === 'admin') body = <Admin me={profile.id} myName={profile.name} />

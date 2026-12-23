@@ -1,10 +1,41 @@
 import React, { useState } from 'react'
+import { supabase } from './supabase.js'
+import { toast } from './util.jsx'
 
-/* Artister-fane for admin. Mottar hjelpere fra Admin via props. */
+function Invite({ close }) {
+  const [name, setName] = useState('')
+  const [email, setEmail] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function send() {
+    if (name.trim().length < 2 || !email.includes('@')) { toast('Fyll ut navn og e-post'); return }
+    setBusy(true)
+    const { data, error } = await supabase.functions.invoke('invite-artist', { body: { name: name.trim(), email: email.trim() } })
+    setBusy(false)
+    const msg = data?.error || error?.message
+    if (msg) { toast('Feil: ' + msg); return }
+    toast('Invitasjon sendt til ' + email.trim()); close()
+  }
+  return (
+    <div className="veil" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div className="modal" role="dialog" aria-label="Inviter artist">
+        <h1 style={{ fontSize: 18, marginBottom: 12 }}>Inviter artist</h1>
+        <p className="muted">Artisten får en e-post med lenke for å velge passord. Etterpå logger hun eller han inn her.</p>
+        <div className="f"><label htmlFor="i-n">Artistnavn</label><input id="i-n" value={name} onChange={(e) => setName(e.target.value)} /></div>
+        <div className="f"><label htmlFor="i-e">E-post</label><input id="i-e" type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></div>
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button className="btn" onClick={close}>Avbryt</button><button className="btn pri" disabled={busy} onClick={send}>{busy ? 'Sender …' : 'Send invitasjon'}</button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/* Artister-fane for admin. Mottar hjelpere fra App via props. */
 export default function ArtistsTab({ d, h }) {
   const { kr, fmt, rel, diff, todayISO, expired, Chip, st, openSong } = h
   const [q, setQ] = useState('')
   const [openId, setOpenId] = useState(null)
+  const [inv, setInv] = useState(false)
   const artists = d.profiles.filter((p) => p.role === 'artist')
   const statsOf = (a) => {
     const reqs = d.reqs.filter((r) => r.artist_id === a.id)
@@ -55,7 +86,9 @@ export default function ArtistsTab({ d, h }) {
   return (
     <>
       <div className="head"><div><h1>Artister</h1><p className="sub">{artists.length} artister · sortert etter det som haster</p></div>
-        <input type="search" className="search" aria-label="Søk" placeholder="Søk artist" value={q} onChange={(e) => setQ(e.target.value)} /></div>
+        <div style={{ display: 'flex', gap: 8 }}><input type="search" className="search" aria-label="Søk" placeholder="Søk artist" value={q} onChange={(e) => setQ(e.target.value)} />
+          <button className="btn acid" onClick={() => setInv(true)}>+ Inviter artist</button></div></div>
+      {inv && <Invite close={() => setInv(false)} />}
       <div className="list">
         {all.length === 0 && <p className="empty">Ingen artister funnet.</p>}
         {all.map((x) => (
