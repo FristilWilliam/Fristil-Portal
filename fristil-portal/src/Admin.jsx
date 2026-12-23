@@ -3,6 +3,7 @@ import { supabase } from './supabase.js'
 import { MONTHS, todayISO, toD, fmt, diff, rel, kr, daysSince, expired, songStatus, Chip, AnsChip, chatOpen, useAutoRefresh, short, toast, run } from './util.jsx'
 import { PushBox, Chat } from './Common.jsx'
 import ArtistsTab from './Artists.jsx'
+import FakturaTab from './Faktura.jsx'
 
 /* ---------- admin ---------- */
 function useAdminData() {
@@ -106,6 +107,7 @@ export function Admin({ me, myName }) {
       <nav className="tabs" aria-label="Hovedmeny">
         <button className={'tab ' + (tab === 'pipeline' ? 'on' : '')} onClick={() => setTab('pipeline')}>Pipeline{pipe.length > 0 && <span className="cnt acid">{pipe.length}</span>}</button>
         <button className={'tab ' + (tab === 'deals' ? 'on' : '')} onClick={() => setTab('deals')}>Deals<span className="cnt">{deals.filter((i) => i.x !== 'Levert').length}</span></button>
+        <button className={'tab ' + (tab === 'faktura' ? 'on' : '')} onClick={() => setTab('faktura')}>Faktura</button>
         <button className={'tab ' + (tab === 'artister' ? 'on' : '')} onClick={() => setTab('artister')}>Artister<span className="cnt">{d.profiles.filter((p) => p.role === 'artist').length}</span></button>
       </nav>
       <PushBox me={me} />
@@ -182,6 +184,8 @@ export function Admin({ me, myName }) {
           </div>
         ))}
       </>}
+
+      {tab === 'faktura' && <FakturaTab d={d} st={st} reload={load} openSong={setOpenId} />}
 
       {tab === 'artister' && <ArtistsTab d={d} h={{ kr, fmt, rel, diff, todayISO, expired, Chip, st, openSong: setOpenId }} />}
 
