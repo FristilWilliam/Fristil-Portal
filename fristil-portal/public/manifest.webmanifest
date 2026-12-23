@@ -1,0 +1,17 @@
+{
+  "name": "Fristil artistportal",
+  "short_name": "Fristil",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f5f7",
+  "theme_color": "#1f4fd8",
+  "lang": "nb",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
