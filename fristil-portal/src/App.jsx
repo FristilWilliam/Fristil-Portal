@@ -65,10 +65,36 @@ function SetPassword({ done }) {
   )
 }
 
+function VerifyLink({ link, ok }) {
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function go() {
+    setErr(''); setBusy(true)
+    const { error } = await supabase.auth.verifyOtp({ token_hash: link.token_hash, type: link.type })
+    setBusy(false)
+    if (error) setErr('Lenken er utløpt eller allerede brukt. Gå til innlogging og trykk «Glemt passord?» for å få en ny.'); else ok()
+  }
+  return (
+    <div className="login">
+      <div style={{ fontWeight: 900, letterSpacing: '.04em', fontSize: 34, color: '#fff', marginBottom: 18 }}>FRISTIL®</div>
+      <h1>{link.type === 'invite' ? 'Velkommen' : 'Nytt passord'}</h1>
+      <p className="sub">Trykk på knappen for å fortsette og velge passord.</p>
+      <div className="card">
+        {err && <div className="err">{err}</div>}
+        <button className="btn pri" disabled={busy} onClick={go}>Fortsett</button>
+        {err && <p className="muted"><button type="button" className="btn link" onClick={() => { window.history.replaceState(null, '', window.location.pathname); window.location.reload() }}>Til innlogging</button></p>}
+      </div>
+    </div>
+  )
+}
+
+const readLink = () => { const q = new URLSearchParams(window.location.search); const th = q.get('token_hash'), ty = q.get('type'); return th && ['invite', 'recovery'].includes(ty) ? { token_hash: th, type: ty } : null }
+
 /* ---------- skall ---------- */
 export default function App() {
   const [session, setSession] = useState(undefined)
   const [profile, setProfile] = useState(null)
+  const [link, setLink] = useState(readLink)
   const [needPw, setNeedPw] = useState(() => /type=(invite|recovery)/.test(window.location.hash))
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => setSession(data.session))
@@ -80,7 +106,8 @@ export default function App() {
     supabase.from('profiles').select('*').eq('id', session.user.id).maybeSingle().then(({ data }) => setProfile(data || { missing: true }))
   }, [session])
   let body
-  if (session === undefined) body = <main><p className="muted">Laster …</p></main>
+  if (link) body = <VerifyLink link={link} ok={() => { window.history.replaceState(null, '', window.location.pathname); setLink(null); setNeedPw(true) }} />
+  else if (session === undefined) body = <main><p className="muted">Laster …</p></main>
   else if (!session) body = <Login />
   else if (needPw) body = <SetPassword done={() => { window.history.replaceState(null, '', window.location.pathname); setNeedPw(false) }} />
   else if (!profile) body = <main><p className="muted">Laster …</p></main>
