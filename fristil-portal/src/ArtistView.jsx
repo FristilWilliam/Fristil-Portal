@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import { supabase } from './supabase.js'
-import { fmt, diff, rel, kr, daysSince, expired, songStatus, Chip, chatOpen, useAutoRefresh, dueDates, todayISO, toast, run } from './util.jsx'
+import { MONTHS, todayISO, toD, fmt, diff, rel, kr, daysSince, expired, songStatus, CL, Chip, AnsChip, chatOpen, useAutoRefresh, iso, dueDates, short, toast, run } from './util.jsx'
 import { PushBox, Chat } from './Common.jsx'
 
 /* ---------- artist ---------- */
@@ -24,6 +24,14 @@ export function Artist({ me, myName }) {
   }, [me])
   useEffect(() => { load() }, [load])
   useAutoRefresh(load)
+  // Antall ting som venter på artisten: nye forespørsler, oppgaver som haster, ting klare for faktura
+  const badge = d ? d.reqs.filter((r) => r.answer === 'venter' && r.sent_at && !expired(r)).length
+    + d.tasks.filter((t) => !t.done_at && diff(t.due, todayISO()) <= 7).length
+    + d.reqs.filter((r) => r.klar_for_faktura_at && !r.fakturert_belop).length : 0
+  useEffect(() => {
+    document.title = (badge ? '(' + badge + ') ' : '') + 'Fristil'
+    try { if (badge) navigator.setAppBadge?.(badge); else navigator.clearAppBadge?.() } catch { /* ikke støttet */ }
+  }, [badge])
   if (!d) return <main><p className="muted">Laster …</p></main>
   const mine = (id) => d.reqs.find((r) => r.song_id === id)
   const status = (s) => {
