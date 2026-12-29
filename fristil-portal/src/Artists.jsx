@@ -10,9 +10,18 @@ function Invite({ close }) {
     if (name.trim().length < 2 || !email.includes('@')) { toast('Fyll ut navn og e-post'); return }
     setBusy(true)
     const { data, error } = await supabase.functions.invoke('invite-artist', { body: { name: name.trim(), email: email.trim() } })
+    let msg = data?.error
+    if (!msg && error) {
+      try { const b = await error.context.json(); msg = b?.error || b?.message } catch { msg = error.message }
+    }
     setBusy(false)
-    const msg = data?.error || error?.message
-    if (msg) { toast('Feil: ' + msg); return }
+    if (msg) {
+      const m = String(msg).toLowerCase()
+      if (m.includes('already') || m.includes('registered')) toast('Denne e-posten har allerede en konto. Be personen bruke «Glemt passord» på innloggingen.')
+      else if (m.includes('rate') || m.includes('limit')) toast('For mange e-poster akkurat nå. Vent litt og prøv igjen.')
+      else toast('Feil: ' + msg)
+      return
+    }
     toast('Invitasjon sendt til ' + email.trim()); close()
   }
   return (
